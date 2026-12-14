@@ -162,7 +162,7 @@ def run_single_check(deadline_dt: datetime):
             f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
-            f"[👉 Open Ausländeramt Monitor]({URL})\n\n"
+            f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
             f"[👉 Open Ausländeramt Monitor]({OFFICIAL_URL})"
             OFFICIAL_URL
         )
