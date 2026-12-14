@@ -1,21 +1,43 @@
 import os
 import re
+import time
 from datetime import datetime
 import requests
 from playwright.sync_api import sync_playwright
 
-# ==========================================
-# CONFIGURATION
-# ==========================================
 URL = "https://auslaenderamt-monitor.de/"
-OFFICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
+RUN_ONCE = os.environ.get("RUN_ONCE", "false").lower() == "true"
 
 DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
 TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
 TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()
+
+GH_PAT = os.environ.get("GH_PAT")
+GITHUB_REPO = os.environ.get("GITHUB_REPO")  # e.g. "golikiran9/auslaenderamt-tracker"
+
+DEFAULT_INTERVAL = int(os.environ.get("POLL_INTERVAL_SECONDS", "20"))
+BATCH_DURATION_SECONDS = int(os.environ.get("BATCH_DURATION_SECONDS", "600"))  # 10 min per batch
+
+
+def get_live_interval_seconds() -> int:
+    """Reads POLL_INTERVAL_SECONDS from GitHub Variables if configured, else env/default."""
+    if GH_PAT and GITHUB_REPO:
+        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/variables/POLL_INTERVAL_SECONDS"
+        headers = {
+            "Authorization": f"Bearer {GH_PAT}",
+            "Accept": "application/vnd.github+json",
+        }
+        try:
+            resp = requests.get(api_url, headers=headers, timeout=10)
+            if resp.status_code == 200:
+                val = int(str(resp.json().get("value", DEFAULT_INTERVAL)).strip())
+                return max(10, val)  # guard against too-low values
+        except Exception:
+            pass
+    return max(10, DEFAULT_INTERVAL)
 
 
 def send_telegram_message(message: str):
@@ -41,7 +63,6 @@ def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
         except ValueError:
             pass
 
-    # Handle DD.MM. (infer year: current year, or next year if month is earlier than current month)
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.?", raw)
     if m:
         day, month = int(m.group(1)), int(m.group(2))
@@ -58,7 +79,6 @@ def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
 
 
 def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list[str]:
-    """Extracts dates from rendered text and returns those strictly before the deadline."""
     patterns = [
         r"\b\d{2}\.\d{2}\.\d{4}\b",
         r"\b\d{4}-\d{2}-\d{2}\b",
@@ -82,7 +102,6 @@ def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list
 
 
 def select_matching_option(locator, target_text: str) -> bool:
-    """Selects an <option> whose label contains target_text (case-insensitive)."""
     options = locator.locator("option")
     for idx in range(options.count()):
         opt = options.nth(idx)
@@ -97,16 +116,7 @@ def select_matching_option(locator, target_text: str) -> bool:
     return False
 
 
-def main():
-    try:
-        deadline_dt = datetime.strptime(DEADLINE_STR, "%Y-%m-%d")
-    except ValueError:
-        err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{DEADLINE_STR}`. Must be `YYYY-MM-DD`."
-        print(err)
-        if IS_MANUAL:
-            send_telegram_message(err)
-        return
-
+def run_single_check(deadline_dt: datetime):
     found_dates = []
 
     with sync_playwright() as p:
@@ -118,25 +128,20 @@ def main():
 
         try:
             page.goto(URL, wait_until="networkidle", timeout=30000)
-            page.wait_for_timeout(5000)
+            page.wait_for_timeout(3000)
 
-            # Try <select> dropdowns if present
             selects = page.locator("select")
             for i in range(selects.count()):
                 sel = selects.nth(i)
                 options_text = sel.inner_text()
                 if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
                     if select_matching_option(sel, TARGET_CITY):
-                        page.wait_for_timeout(1500)
+                        page.wait_for_timeout(1000)
                 if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
                     if select_matching_option(sel, TARGET_LOCATION):
-                        page.wait_for_timeout(1500)
+                        page.wait_for_timeout(1000)
 
             body_text = page.inner_text("body")
-            print("--- RENDERED PAGE TEXT PREVIEW ---")
-            print(body_text[:2500])
-            print("--- END PREVIEW ---")
-
             found_dates = extract_dates_before_deadline(body_text, deadline_dt)
 
         except Exception as e:
@@ -156,8 +161,7 @@ def main():
             f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
-            f"[👉 Open Ausländeramt Monitor]({URL})\n"
-            f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
+            f"[👉 Open Ausländeramt Monitor]({URL})"
         )
         send_telegram_message(msg)
         print(f"Alert sent! Dates found: {found_dates}")
@@ -169,7 +173,36 @@ def main():
             )
             print("Manual check: No qualifying appointments found.")
         else:
-            print(f"Cron run: No appointments before {DEADLINE_STR}. Staying silent.")
+            print(f"Loop check: No appointments before {DEADLINE_STR}.")
+
+
+def main():
+    try:
+        deadline_dt = datetime.strptime(DEADLINE_STR, "%Y-%m-%d")
+    except ValueError:
+        err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{DEADLINE_STR}`. Must be `YYYY-MM-DD`."
+        print(err)
+        if IS_MANUAL:
+            send_telegram_message(err)
+        return
+
+    if RUN_ONCE or IS_MANUAL:
+        run_single_check(deadline_dt)
+        return
+
+    start_time = time.monotonic()
+    while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
+        cycle_start = time.monotonic()
+        run_single_check(deadline_dt)
+
+        interval = get_live_interval_seconds()
+        elapsed = time.monotonic() - cycle_start
+        sleep_for = max(1.0, interval - elapsed)
+        remaining_batch = BATCH_DURATION_SECONDS - (time.monotonic() - start_time)
+        if remaining_batch <= 1.0:
+            break
+        print(f"Sleeping {sleep_for:.1f}s (interval={interval}s)...")
+        time.sleep(min(sleep_for, remaining_batch))
 
 
 if __name__ == "__main__":
