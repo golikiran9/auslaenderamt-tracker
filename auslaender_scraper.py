@@ -117,7 +117,7 @@ def select_matching_option(locator, target_text: str) -> bool:
     return False
 
 
-def check_page(page, deadline_dt: datetime):
+def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None = None) -> tuple[str, ...] | None:
     page.goto(URL, wait_until="domcontentloaded", timeout=20000)
     try:
         page.wait_for_load_state("networkidle", timeout=8000)
@@ -138,29 +138,34 @@ def check_page(page, deadline_dt: datetime):
 
     body_text = page.inner_text("body")
     found_dates = extract_dates_before_deadline(body_text, deadline_dt)
+    current_tuple = tuple(found_dates)
 
     if found_dates:
-        formatted_dates = "\n".join([f"• **{d}**" for d in found_dates])
-        msg = (
-            f"🚨 *Ausländeramt Appointment Available!*\n\n"
-            f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
-            f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
-            f"{formatted_dates}\n\n"
-            f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
-            f"[👉 Open Aachen Ausländeramt Page]({OFFCICIAL_URL})"
-            
-        )
-        send_telegram_message(msg)
-        print(f"Alert sent! Dates found: {found_dates}")
+        if current_tuple != last_alerted:
+            formatted_dates = "\n".join([f"• **{d}**" for d in found_dates])
+            msg = (
+                f"🚨 *Ausländeramt Appointment Available!*\n\n"
+                f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
+                f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
+                f"{formatted_dates}\n\n"
+                f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
+                f"[👉 Open Aachen Ausländeramt Page]({OFFCICIAL_URL})"
+            )
+            send_telegram_message(msg)
+            print(f"Alert sent! Dates found: {found_dates}")
+        else:
+            print(f"Loop check: Same dates already alerted ({found_dates}). Skipping duplicate alert.")
+        return current_tuple
     else:
-        if IS_MANUAL:
+        if IS_MANUAL or RUN_ONCE:
             send_telegram_message(
                 f"❌ No appointments found for **{TARGET_CITY} ({TARGET_LOCATION or 'All'})** "
                 f"before **{deadline_dt.strftime('%d.%m.%Y')}**."
             )
-            print("Manual check: No qualifying appointments found.")
+            print("Single check: No qualifying appointments found.")
         else:
             print(f"Loop check: No appointments before {DEADLINE_STR}.")
+        return None
 
 
 def main():
@@ -169,7 +174,7 @@ def main():
     except ValueError:
         err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{DEADLINE_STR}`. Must be `YYYY-MM-DD`."
         print(err)
-        if IS_MANUAL:
+        if IS_MANUAL or RUN_ONCE:
             send_telegram_message(err)
         return
 
@@ -188,11 +193,12 @@ def main():
             if RUN_ONCE or IS_MANUAL:
                 check_page(page, deadline_dt)
             else:
+                last_alerted = None
                 start_time = time.monotonic()
                 while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
                     cycle_start = time.monotonic()
                     try:
-                        check_page(page, deadline_dt)
+                        last_alerted = check_page(page, deadline_dt, last_alerted)
                     except Exception as cycle_err:
                         print(f"⚠️ Cycle error (continuing loop): {cycle_err}")
 
@@ -207,7 +213,7 @@ def main():
         except Exception as e:
             err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
             print(err_msg)
-            if IS_MANUAL:
+            if IS_MANUAL or RUN_ONCE:
                 send_telegram_message(err_msg)
         finally:
             browser.close()
