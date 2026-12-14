@@ -15,7 +15,8 @@ IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
 # Read dynamic variables from GitHub Actions
 DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
 TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
-TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()  # e.g., "Hauptbahnhof", "Super C", or leave empty for all
+# e.g., "Hauptbahnhof (Non-student)", "Super C", or leave empty for all locations
+TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()
 
 
 def send_telegram_message(message: str):
@@ -50,6 +51,22 @@ def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list
     return valid_dates
 
 
+def select_matching_option(locator, target_text: str) -> bool:
+    """Selects an <option> whose label contains target_text (case-insensitive)."""
+    options = locator.locator("option")
+    for idx in range(options.count()):
+        opt = options.nth(idx)
+        opt_label = (opt.inner_text() or "").strip()
+        opt_value = opt.get_attribute("value")
+        if target_text.lower() in opt_label.lower():
+            if opt_value is not None:
+                locator.select_option(value=opt_value)
+            else:
+                locator.select_option(label=opt_label)
+            return True
+    return False
+
+
 def main():
     try:
         deadline_dt = datetime.strptime(DEADLINE_STR, "%Y-%m-%d")
@@ -74,24 +91,25 @@ def main():
             # Wait for client-side API / WebSocket data to populate
             page.wait_for_timeout(4000)
 
-            # Filter by City / Location if dropdowns exist on the page
+            # Filter by City / Location if <select> dropdowns exist on the page
             selects = page.locator("select")
             for i in range(selects.count()):
                 sel = selects.nth(i)
                 options_text = sel.inner_text()
                 if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
-                    sel.select_option(label=re.compile(TARGET_CITY, re.IGNORECASE))
-                    page.wait_for_timeout(2000)
-                elif TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
-                    sel.select_option(label=re.compile(TARGET_LOCATION, re.IGNORECASE))
-                    page.wait_for_timeout(2000)
+                    if select_matching_option(sel, TARGET_CITY):
+                        page.wait_for_timeout(2000)
+                if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
+                    if select_matching_option(sel, TARGET_LOCATION):
+                        page.wait_for_timeout(2000)
 
             body_text = page.inner_text("body")
-            # Optional: narrow text block to target location if page renders all locations together
+            # Narrow text block to target location if page renders multiple locations together
             if TARGET_LOCATION and TARGET_LOCATION.lower() in body_text.lower():
                 lines = body_text.splitlines()
                 filtered_lines = [
-                    line for idx, line in enumerate(lines)
+                    line
+                    for idx, line in enumerate(lines)
                     if TARGET_LOCATION.lower() in line.lower()
                     or (idx > 0 and TARGET_LOCATION.lower() in lines[idx - 1].lower())
                     or (idx + 1 < len(lines) and TARGET_LOCATION.lower() in lines[idx + 1].lower())
