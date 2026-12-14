@@ -121,15 +121,20 @@ def run_single_check(deadline_dt: datetime):
     found_dates = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
         context = browser.new_context(
             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
         page = context.new_page()
+        page.set_default_timeout(12000)
 
         try:
-            page.goto(URL, wait_until="networkidle", timeout=30000)
-            page.wait_for_timeout(3000)
+            page.goto(URL, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_load_state("networkidle", timeout=10000)
+            page.wait_for_timeout(800)
 
             selects = page.locator("select")
             for i in range(selects.count()):
