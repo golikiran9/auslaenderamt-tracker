@@ -163,7 +163,7 @@ def run_single_check(deadline_dt: datetime):
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
             f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
-            f"[👉 Open Ausländeramt Monitor]({OFFICIAL_URL})"
+            f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
             OFFICIAL_URL
         )
         send_telegram_message(msg)
