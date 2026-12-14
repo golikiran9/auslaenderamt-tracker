@@ -6,11 +6,12 @@ import requests
 from playwright.sync_api import sync_playwright
 
 URL = "https://auslaenderamt-monitor.de/"
-OFFCICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
+OFFICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
 RUN_ONCE = os.environ.get("RUN_ONCE", "false").lower() == "true"
+DEDUP_ALERTS = os.environ.get("DEDUP_ALERTS", "false").lower() == "true"
 
 DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
 TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
@@ -53,7 +54,12 @@ def send_telegram_message(message: str):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True,
     }
-    requests.post(api_url, data=payload, timeout=15)
+    try:
+        resp = requests.post(api_url, data=payload, timeout=15)
+        if not resp.ok:
+            print(f"Telegram API error ({resp.status_code}): {resp.text}")
+    except Exception as e:
+        print(f"Telegram request failed: {e}")
 
 
 def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
@@ -141,7 +147,8 @@ def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None
     current_tuple = tuple(found_dates)
 
     if found_dates:
-        if current_tuple != last_alerted:
+        should_send = (not DEDUP_ALERTS) or (current_tuple != last_alerted)
+        if should_send:
             formatted_dates = "\n".join([f"• **{d}**" for d in found_dates])
             msg = (
                 f"🚨 *Ausländeramt Appointment Available!*\n\n"
@@ -149,7 +156,7 @@ def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None
                 f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
                 f"{formatted_dates}\n\n"
                 f"[👉 Open Ausländeramt Monitor]({URL})\n\n"
-                f"[👉 Open Aachen Ausländeramt Page]({OFFCICIAL_URL})"
+                f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
             )
             send_telegram_message(msg)
             print(f"Alert sent! Dates found: {found_dates}")
