@@ -6,6 +6,7 @@ import requests
 from playwright.sync_api import sync_playwright
 
 URL = "https://auslaenderamt-monitor.de/"
+OFFICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
@@ -161,7 +162,9 @@ def run_single_check(deadline_dt: datetime):
             f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
-            f"[👉 Open Ausländeramt Monitor]({URL})"
+            f"[👉 Open Ausländeramt Monitor]({URL})\n\n"
+            f"[👉 Open Ausländeramt Monitor]({OFFICIAL_URL})"
+            OFFICIAL_URL
         )
         send_telegram_message(msg)
         print(f"Alert sent! Dates found: {found_dates}")
