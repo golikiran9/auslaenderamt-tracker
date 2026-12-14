@@ -7,6 +7,16 @@ on:
         description: 'Triggered manually via Telegram'
         required: false
         default: 'false'
+      run_once:
+        description: 'Run a single check instead of looping'
+        required: false
+        default: 'true'
+  schedule:
+    - cron: '*/10 * * * *'
+
+concurrency:
+  group: auslaenderamt-monitor-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'loop' }}
+  cancel-in-progress: false
 
 jobs:
   check-appointments:
@@ -32,5 +42,8 @@ jobs:
           TARGET_DEADLINE: ${{ vars.TARGET_DEADLINE }}
           TARGET_CITY: ${{ vars.TARGET_CITY }}
           TARGET_LOCATION: ${{ vars.TARGET_LOCATION }}
-          IS_MANUAL: ${{ inputs.is_manual }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_REPO: ${{ github.repository }}
+          IS_MANUAL: ${{ inputs.is_manual || 'false' }}
+          RUN_ONCE: ${{ inputs.run_once || 'false' }}
         run: python auslaender_scraper.py
