@@ -13,7 +13,7 @@ IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
 RUN_ONCE = os.environ.get("RUN_ONCE", "false").lower() == "true"
 DEDUP_ALERTS = os.environ.get("DEDUP_ALERTS", "false").lower() == "true"
 
-DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
+DEFAULT_DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
 TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
 TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()
 
@@ -24,10 +24,10 @@ DEFAULT_INTERVAL = int(os.environ.get("POLL_INTERVAL_SECONDS", "20"))
 BATCH_DURATION_SECONDS = int(os.environ.get("BATCH_DURATION_SECONDS", "540"))
 
 
-def get_live_interval_seconds() -> int:
-    """Reads POLL_INTERVAL_SECONDS from GitHub Variables if configured."""
+def get_github_variable(var_name: str, fallback: str) -> str:
+    """Reads a GitHub Repository Variable live via API, falling back to env/default."""
     if GH_PAT and GITHUB_REPO:
-        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/variables/POLL_INTERVAL_SECONDS"
+        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/variables/{var_name}"
         headers = {
             "Authorization": f"Bearer {GH_PAT}",
             "Accept": "application/vnd.github+json",
@@ -35,11 +35,28 @@ def get_live_interval_seconds() -> int:
         try:
             resp = requests.get(api_url, headers=headers, timeout=10)
             if resp.status_code == 200:
-                val = int(str(resp.json().get("value", DEFAULT_INTERVAL)).strip())
-                return max(10, val)
+                val = str(resp.json().get("value", "")).strip()
+                if val:
+                    return val
         except Exception:
             pass
-    return max(10, DEFAULT_INTERVAL)
+    return fallback
+
+
+def get_live_interval_seconds() -> int:
+    raw = get_github_variable("POLL_INTERVAL_SECONDS", str(DEFAULT_INTERVAL))
+    try:
+        return max(10, int(raw))
+    except ValueError:
+        return max(10, DEFAULT_INTERVAL)
+
+
+def get_live_deadline() -> tuple[datetime | None, str]:
+    deadline_str = get_github_variable("TARGET_DEADLINE", DEFAULT_DEADLINE_STR)
+    try:
+        return datetime.strptime(deadline_str, "%Y-%m-%d"), deadline_str
+    except ValueError:
+        return None, deadline_str
 
 
 def send_telegram_message(message: str):
@@ -123,7 +140,7 @@ def select_matching_option(locator, target_text: str) -> bool:
     return False
 
 
-def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None = None) -> tuple[str, ...] | None:
+def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tuple[str, ...] | None = None) -> tuple[str, ...] | None:
     page.goto(URL, wait_until="domcontentloaded", timeout=20000)
     try:
         page.wait_for_load_state("networkidle", timeout=8000)
@@ -159,7 +176,7 @@ def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None
                 f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
             )
             send_telegram_message(msg)
-            print(f"Alert sent! Dates found: {found_dates}")
+            print(f"Alert sent! Dates found before {deadline_str}: {found_dates}")
         else:
             print(f"Loop check: Same dates already alerted ({found_dates}). Skipping duplicate alert.")
         return current_tuple
@@ -169,22 +186,13 @@ def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None
                 f"❌ No appointments found for **{TARGET_CITY} ({TARGET_LOCATION or 'All'})** "
                 f"before **{deadline_dt.strftime('%d.%m.%Y')}**."
             )
-            print("Single check: No qualifying appointments found.")
+            print(f"Single check: No qualifying appointments found before {deadline_str}.")
         else:
-            print(f"Loop check: No appointments before {DEADLINE_STR}.")
+            print(f"Loop check: No appointments before {deadline_str}.")
         return None
 
 
 def main():
-    try:
-        deadline_dt = datetime.strptime(DEADLINE_STR, "%Y-%m-%d")
-    except ValueError:
-        err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{DEADLINE_STR}`. Must be `YYYY-MM-DD`."
-        print(err)
-        if IS_MANUAL or RUN_ONCE:
-            send_telegram_message(err)
-        return
-
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
@@ -198,16 +206,26 @@ def main():
 
         try:
             if RUN_ONCE or IS_MANUAL:
-                check_page(page, deadline_dt)
+                deadline_dt, deadline_str = get_live_deadline()
+                if not deadline_dt:
+                    err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{deadline_str}`. Must be `YYYY-MM-DD`."
+                    print(err)
+                    send_telegram_message(err)
+                    return
+                check_page(page, deadline_dt, deadline_str)
             else:
                 last_alerted = None
                 start_time = time.monotonic()
                 while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
                     cycle_start = time.monotonic()
-                    try:
-                        last_alerted = check_page(page, deadline_dt, last_alerted)
-                    except Exception as cycle_err:
-                        print(f"⚠️ Cycle error (continuing loop): {cycle_err}")
+                    deadline_dt, deadline_str = get_live_deadline()
+                    if not deadline_dt:
+                        print(f"⚠️ Invalid live TARGET_DEADLINE `{deadline_str}`, skipping cycle.")
+                    else:
+                        try:
+                            last_alerted = check_page(page, deadline_dt, deadline_str, last_alerted)
+                        except Exception as cycle_err:
+                            print(f"⚠️ Cycle error (continuing loop): {cycle_err}")
 
                     interval = get_live_interval_seconds()
                     elapsed = time.monotonic() - cycle_start
@@ -215,7 +233,7 @@ def main():
                     remaining = BATCH_DURATION_SECONDS - (time.monotonic() - start_time)
                     if remaining <= 1.0:
                         break
-                    print(f"Sleeping {sleep_for:.1f}s (interval={interval}s)...")
+                    print(f"Sleeping {sleep_for:.1f}s (interval={interval}s, deadline={deadline_str})...")
                     time.sleep(min(sleep_for, remaining))
         except Exception as e:
             err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
