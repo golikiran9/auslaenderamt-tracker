@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 # ==========================================
 # CONFIGURATION
 # ==========================================
-MonitorPageURL = "https://auslaenderamt-monitor.de/"
+URL = "https://auslaenderamt-monitor.de/"
 AachenAusländeramtURL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
@@ -156,7 +156,7 @@ def main():
             f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
-            f"[👉 Open Ausländeramt Monitor]({MonitorPageURL})"
+            f"[👉 Open Ausländeramt Monitor]({URL})"
             f"[👉 Open Aachen Ausländeramt Page]({AachenAusländeramtURL})"
         )
         send_telegram_message(msg)
