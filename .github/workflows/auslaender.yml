@@ -1,0 +1,36 @@
+name: Auslaenderamt Appointment Tracker
+
+on:
+  workflow_dispatch:
+    inputs:
+      is_manual:
+        description: 'Triggered manually via Telegram'
+        required: false
+        default: 'false'
+
+jobs:
+  check-appointments:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install requests playwright
+          playwright install chromium
+
+      - name: Run Auslaenderamt Scraper
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TARGET_DEADLINE: ${{ vars.TARGET_DEADLINE }}
+          TARGET_CITY: ${{ vars.TARGET_CITY }}
+          TARGET_LOCATION: ${{ vars.TARGET_LOCATION }}
+          IS_MANUAL: ${{ inputs.is_manual }}
+        run: python auslaender_scraper.py
