@@ -12,10 +12,8 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
 
-# Read dynamic variables from GitHub Actions
 DEADLINE_STR = os.environ.get("TARGET_DEADLINE", "2027-01-22").strip()
 TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
-# e.g., "Hauptbahnhof (Non-student)", "Super C", or leave empty for all locations
 TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()
 
 
@@ -34,21 +32,52 @@ def send_telegram_message(message: str):
     requests.post(api_url, data=payload, timeout=15)
 
 
+def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
+    raw = raw.strip()
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            pass
+
+    # Handle DD.MM. (infer year: current year, or next year if month is earlier than current month)
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.?", raw)
+    if m:
+        day, month = int(m.group(1)), int(m.group(2))
+        now = datetime.now()
+        year = default_year
+        if month < now.month or (month == now.month and day < now.day):
+            year = default_year + 1
+        try:
+            return datetime(year, month, day)
+        except ValueError:
+            return None
+
+    return None
+
+
 def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list[str]:
-    """Finds DD.MM.YYYY dates in rendered text strictly between today and the deadline."""
-    matches = re.findall(r"\b(\d{2}\.\d{2}\.\d{4})\b", text_content)
+    """Extracts dates from rendered text and returns those strictly before the deadline."""
+    patterns = [
+        r"\b\d{2}\.\d{2}\.\d{4}\b",
+        r"\b\d{4}-\d{2}-\d{2}\b",
+        r"\b\d{2}/\d{2}/\d{4}\b",
+        r"\b\d{1,2}\.\d{1,2}\.(?!\d)",
+    ]
+    candidates = set()
+    for pat in patterns:
+        for match in re.findall(pat, text_content):
+            candidates.add(match)
+
     valid_dates = []
     today = datetime.now().date()
 
-    for date_str in sorted(set(matches)):
-        try:
-            parsed_date = datetime.strptime(date_str, "%d.%m.%Y").date()
-            if today <= parsed_date < deadline.date():
-                valid_dates.append(date_str)
-        except ValueError:
-            continue
+    for raw_date in sorted(candidates):
+        parsed = parse_candidate_date(raw_date, datetime.now().year)
+        if parsed and today <= parsed.date() < deadline.date():
+            valid_dates.append(parsed.strftime("%d.%m.%Y"))
 
-    return valid_dates
+    return sorted(set(valid_dates), key=lambda d: datetime.strptime(d, "%d.%m.%Y"))
 
 
 def select_matching_option(locator, target_text: str) -> bool:
@@ -88,37 +117,26 @@ def main():
 
         try:
             page.goto(URL, wait_until="networkidle", timeout=30000)
-            # Wait for client-side API / WebSocket data to populate
-            page.wait_for_timeout(4000)
+            page.wait_for_timeout(5000)
 
-            # Filter by City / Location if <select> dropdowns exist on the page
+            # Try <select> dropdowns if present
             selects = page.locator("select")
             for i in range(selects.count()):
                 sel = selects.nth(i)
                 options_text = sel.inner_text()
                 if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
                     if select_matching_option(sel, TARGET_CITY):
-                        page.wait_for_timeout(2000)
+                        page.wait_for_timeout(1500)
                 if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
                     if select_matching_option(sel, TARGET_LOCATION):
-                        page.wait_for_timeout(2000)
+                        page.wait_for_timeout(1500)
 
             body_text = page.inner_text("body")
-            # Narrow text block to target location if page renders multiple locations together
-            if TARGET_LOCATION and TARGET_LOCATION.lower() in body_text.lower():
-                lines = body_text.splitlines()
-                filtered_lines = [
-                    line
-                    for idx, line in enumerate(lines)
-                    if TARGET_LOCATION.lower() in line.lower()
-                    or (idx > 0 and TARGET_LOCATION.lower() in lines[idx - 1].lower())
-                    or (idx + 1 < len(lines) and TARGET_LOCATION.lower() in lines[idx + 1].lower())
-                ]
-                search_text = "\n".join(filtered_lines) if filtered_lines else body_text
-            else:
-                search_text = body_text
+            print("--- RENDERED PAGE TEXT PREVIEW ---")
+            print(body_text[:2500])
+            print("--- END PREVIEW ---")
 
-            found_dates = extract_dates_before_deadline(search_text, deadline_dt)
+            found_dates = extract_dates_before_deadline(body_text, deadline_dt)
 
         except Exception as e:
             err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
@@ -130,12 +148,11 @@ def main():
 
         browser.close()
 
-    # --- Notification Logic ---
     if found_dates:
         formatted_dates = "\n".join([f"• **{d}**" for d in found_dates])
         msg = (
             f"🚨 *Ausländeramt Appointment Available!*\n\n"
-            f"📍 **Location:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
+            f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
             f"[👉 Open Ausländeramt Monitor]({URL})"
