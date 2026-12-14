@@ -23,6 +23,21 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO")
 DEFAULT_INTERVAL = int(os.environ.get("POLL_INTERVAL_SECONDS", "20"))
 BATCH_DURATION_SECONDS = int(os.environ.get("BATCH_DURATION_SECONDS", "540"))
 
+GERMAN_MONTHS = {
+    "jan": 1, "januar": 1,
+    "feb": 2, "februar": 2,
+    "mär": 3, "maer": 3, "märz": 3, "maerz": 3,
+    "apr": 4, "april": 4,
+    "mai": 5,
+    "jun": 6, "juni": 6,
+    "jul": 7, "juli": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "okt": 10, "oktober": 10,
+    "nov": 11, "november": 11,
+    "dez": 12, "dezember": 12,
+}
+
 
 def get_github_variable(var_name: str, fallback: str) -> str:
     """Reads a GitHub Repository Variable live via API, falling back to env/default."""
@@ -81,12 +96,31 @@ def send_telegram_message(message: str):
 
 def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
     raw = raw.strip()
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+    for fmt in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y"):
         try:
             return datetime.strptime(raw, fmt)
         except ValueError:
             pass
 
+    # German month-name formats like "15. Jan 2027" or "15. Januar 2027"
+    m_named = re.fullmatch(r"(\d{1,2})\.\s*([A-Za-zÄÖÜäöüß]+)\.?\s*(\d{4})?", raw)
+    if m_named:
+        day = int(m_named.group(1))
+        month_name = m_named.group(2).lower()
+        year_str = m_named.group(3)
+        month = GERMAN_MONTHS.get(month_name)
+        if month:
+            now = datetime.now()
+            if year_str:
+                year = int(year_str)
+            else:
+                year = default_year + 1 if (month < now.month or (month == now.month and day < now.day)) else default_year
+            try:
+                return datetime(year, month, day)
+            except ValueError:
+                return None
+
+    # Short numeric format like "15.01." or "15.1."
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.?", raw)
     if m:
         day, month = int(m.group(1)), int(m.group(2))
@@ -104,14 +138,16 @@ def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
 
 def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list[str]:
     patterns = [
-        r"\b\d{2}\.\d{2}\.\d{4}\b",
+        r"\b\d{1,2}\.\d{1,2}\.\d{4}\b",
+        r"\b\d{1,2}\.\d{1,2}\.\d{2}\b",
         r"\b\d{4}-\d{2}-\d{2}\b",
-        r"\b\d{2}/\d{2}/\d{4}\b",
+        r"\b\d{1,2}/\d{1,2}/\d{4}\b",
         r"\b\d{1,2}\.\d{1,2}\.(?!\d)",
+        r"\b\d{1,2}\.\s*(?:Jan(?:uar)?|Feb(?:ruar)?|Mär(?:z)?|Maer(?:z)?|Apr(?:il)?|Mai|Jun(?:i)?|Jul(?:i)?|Aug(?:ust)?|Sep(?:t|tember)?|Okt(?:ober)?|Nov(?:ember)?|Dez(?:ember)?)\.?(?:\s*\d{4})?\b",
     ]
     candidates = set()
     for pat in patterns:
-        for match in re.findall(pat, text_content):
+        for match in re.findall(pat, text_content, flags=re.IGNORECASE):
             candidates.add(match)
 
     valid_dates = []
@@ -119,7 +155,7 @@ def extract_dates_before_deadline(text_content: str, deadline: datetime) -> list
 
     for raw_date in sorted(candidates):
         parsed = parse_candidate_date(raw_date, datetime.now().year)
-        if parsed and today <= parsed.date() < deadline.date():
+        if parsed and today <= parsed.date() <= deadline.date():
             valid_dates.append(parsed.strftime("%d.%m.%Y"))
 
     return sorted(set(valid_dates), key=lambda d: datetime.strptime(d, "%d.%m.%Y"))
@@ -140,13 +176,36 @@ def select_matching_option(locator, target_text: str) -> bool:
     return False
 
 
+def expand_collapsed_sections(page):
+    """Clicks any expand/show-more buttons or closed <details> elements so all dates are visible."""
+    try:
+        page.evaluate(
+            """() => {
+                document.querySelectorAll('details').forEach(d => d.open = true);
+            }"""
+        )
+        expand_buttons = page.locator(
+            "button:has-text('mehr'), button:has-text('alle'), button:has-text('weitere'), "
+            "button:has-text('Show'), button:has-text('More'), [aria-expanded='false']"
+        )
+        for i in range(min(expand_buttons.count(), 15)):
+            btn = expand_buttons.nth(i)
+            if btn.is_visible():
+                try:
+                    btn.click(timeout=500)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
 def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tuple[str, ...] | None = None) -> tuple[str, ...] | None:
     page.goto(URL, wait_until="domcontentloaded", timeout=20000)
     try:
         page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:
         pass
-    page.wait_for_timeout(800)
+    page.wait_for_timeout(1200)
 
     selects = page.locator("select")
     for i in range(selects.count()):
@@ -154,13 +213,20 @@ def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tup
         options_text = sel.inner_text()
         if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
             if select_matching_option(sel, TARGET_CITY):
-                page.wait_for_timeout(400)
+                page.wait_for_timeout(600)
         if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
             if select_matching_option(sel, TARGET_LOCATION):
-                page.wait_for_timeout(400)
+                page.wait_for_timeout(600)
 
-    body_text = page.inner_text("body")
-    found_dates = extract_dates_before_deadline(body_text, deadline_dt)
+    expand_collapsed_sections(page)
+    page.wait_for_timeout(400)
+
+    # Combine visible inner_text and full DOM text_content so hidden/collapsed dates are never missed
+    visible_text = page.inner_text("body")
+    full_dom_text = page.text_content("body") or ""
+    combined_text = f"{visible_text}\n{full_dom_text}"
+
+    found_dates = extract_dates_before_deadline(combined_text, deadline_dt)
     current_tuple = tuple(found_dates)
 
     if found_dates:
@@ -170,26 +236,20 @@ def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tup
             msg = (
                 f"🚨 *Ausländeramt Appointment Available!*\n\n"
                 f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
-                f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
+                f"📅 **Available on or before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
                 f"{formatted_dates}\n\n"
                 f"[👉 Open Ausländeramt Monitor]({URL})\n\n"
                 f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
             )
             send_telegram_message(msg)
-            print(f"Alert sent! Dates found before {deadline_str}: {found_dates}")
+            print(f"Alert sent! Dates found on/before {deadline_str}: {found_dates}")
         else:
             print(f"Loop check: Same dates already alerted ({found_dates}). Skipping duplicate alert.")
         return current_tuple
-    else:
-        if IS_MANUAL or RUN_ONCE:
-            send_telegram_message(
-                f"❌ No appointments found for **{TARGET_CITY} ({TARGET_LOCATION or 'All'})** "
-                f"before **{deadline_dt.strftime('%d.%m.%Y')}**."
-            )
-            print(f"Single check: No qualifying appointments found before {deadline_str}.")
-        else:
-            print(f"Loop check: No appointments before {deadline_str}.")
-        return None
+
+    # Silent when no appointments match target deadline
+    print(f"Check complete (silent): No appointments found on or before {deadline_str}.")
+    return None
 
 
 def main():
@@ -208,9 +268,7 @@ def main():
             if RUN_ONCE or IS_MANUAL:
                 deadline_dt, deadline_str = get_live_deadline()
                 if not deadline_dt:
-                    err = f"⚠️ Invalid `TARGET_DEADLINE` format: `{deadline_str}`. Must be `YYYY-MM-DD`."
-                    print(err)
-                    send_telegram_message(err)
+                    print(f"⚠️ Invalid `TARGET_DEADLINE` format: `{deadline_str}`. Must be `YYYY-MM-DD`.")
                     return
                 check_page(page, deadline_dt, deadline_str)
             else:
@@ -236,10 +294,7 @@ def main():
                     print(f"Sleeping {sleep_for:.1f}s (interval={interval}s, deadline={deadline_str})...")
                     time.sleep(min(sleep_for, remaining))
         except Exception as e:
-            err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
-            print(err_msg)
-            if IS_MANUAL or RUN_ONCE:
-                send_telegram_message(err_msg)
+            print(f"⚠️ Error checking Ausländeramt Monitor: `{e}`")
         finally:
             browser.close()
 
