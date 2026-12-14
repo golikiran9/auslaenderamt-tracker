@@ -58,6 +58,10 @@ def get_github_variable(var_name: str, fallback: str) -> str:
     return fallback
 
 
+def is_monitor_enabled() -> bool:
+    return get_github_variable("MONITOR_ENABLED", "true").lower() != "false"
+
+
 def get_live_interval_seconds() -> int:
     raw = get_github_variable("POLL_INTERVAL_SECONDS", str(DEFAULT_INTERVAL))
     try:
@@ -102,7 +106,6 @@ def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
         except ValueError:
             pass
 
-    # German month-name formats like "15. Jan 2027" or "15. Januar 2027"
     m_named = re.fullmatch(r"(\d{1,2})\.\s*([A-Za-zÄÖÜäöüß]+)\.?\s*(\d{4})?", raw)
     if m_named:
         day = int(m_named.group(1))
@@ -120,7 +123,6 @@ def parse_candidate_date(raw: str, default_year: int) -> datetime | None:
             except ValueError:
                 return None
 
-    # Short numeric format like "15.01." or "15.1."
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.?", raw)
     if m:
         day, month = int(m.group(1)), int(m.group(2))
@@ -177,7 +179,6 @@ def select_matching_option(locator, target_text: str) -> bool:
 
 
 def expand_collapsed_sections(page):
-    """Clicks any expand/show-more buttons or closed <details> elements so all dates are visible."""
     try:
         page.evaluate(
             """() => {
@@ -221,7 +222,6 @@ def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tup
     expand_collapsed_sections(page)
     page.wait_for_timeout(400)
 
-    # Combine visible inner_text and full DOM text_content so hidden/collapsed dates are never missed
     visible_text = page.inner_text("body")
     full_dom_text = page.text_content("body") or ""
     combined_text = f"{visible_text}\n{full_dom_text}"
@@ -247,7 +247,6 @@ def check_page(page, deadline_dt: datetime, deadline_str: str, last_alerted: tup
             print(f"Loop check: Same dates already alerted ({found_dates}). Skipping duplicate alert.")
         return current_tuple
 
-    # Silent when no appointments match target deadline
     print(f"Check complete (silent): No appointments found on or before {deadline_str}.")
     return None
 
@@ -275,6 +274,10 @@ def main():
                 last_alerted = None
                 start_time = time.monotonic()
                 while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
+                    if not is_monitor_enabled():
+                        print("MONITOR_ENABLED is false. Exiting loop immediately.")
+                        break
+
                     cycle_start = time.monotonic()
                     deadline_dt, deadline_str = get_live_deadline()
                     if not deadline_dt:
