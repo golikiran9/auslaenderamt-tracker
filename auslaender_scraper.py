@@ -148,7 +148,7 @@ def check_page(page, deadline_dt: datetime, last_alerted: tuple[str, ...] | None
                 f"📍 **Target:** {TARGET_CITY} ({TARGET_LOCATION or 'All Locations'})\n"
                 f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
                 f"{formatted_dates}\n\n"
-                f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
+                f"[👉 Open Ausländeramt Monitor]({URL})\n\n"
                 f"[👉 Open Aachen Ausländeramt Page]({OFFCICIAL_URL})"
             )
             send_telegram_message(msg)
