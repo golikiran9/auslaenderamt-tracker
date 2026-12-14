@@ -6,7 +6,7 @@ import requests
 from playwright.sync_api import sync_playwright
 
 URL = "https://auslaenderamt-monitor.de/"
-OFFICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
+OFFCICIAL_URL = "https://termine.staedteregion-aachen.de/auslaenderamt/?rs"
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 IS_MANUAL = os.environ.get("IS_MANUAL", "false").lower() == "true"
@@ -17,14 +17,14 @@ TARGET_CITY = os.environ.get("TARGET_CITY", "Aachen").strip()
 TARGET_LOCATION = os.environ.get("TARGET_LOCATION", "").strip()
 
 GH_PAT = os.environ.get("GH_PAT")
-GITHUB_REPO = os.environ.get("GITHUB_REPO")  # e.g. "golikiran9/auslaenderamt-tracker"
+GITHUB_REPO = os.environ.get("GITHUB_REPO")
 
 DEFAULT_INTERVAL = int(os.environ.get("POLL_INTERVAL_SECONDS", "20"))
-BATCH_DURATION_SECONDS = int(os.environ.get("BATCH_DURATION_SECONDS", "600"))  # 10 min per batch
+BATCH_DURATION_SECONDS = int(os.environ.get("BATCH_DURATION_SECONDS", "540"))
 
 
 def get_live_interval_seconds() -> int:
-    """Reads POLL_INTERVAL_SECONDS from GitHub Variables if configured, else env/default."""
+    """Reads POLL_INTERVAL_SECONDS from GitHub Variables if configured."""
     if GH_PAT and GITHUB_REPO:
         api_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/variables/POLL_INTERVAL_SECONDS"
         headers = {
@@ -35,7 +35,7 @@ def get_live_interval_seconds() -> int:
             resp = requests.get(api_url, headers=headers, timeout=10)
             if resp.status_code == 200:
                 val = int(str(resp.json().get("value", DEFAULT_INTERVAL)).strip())
-                return max(10, val)  # guard against too-low values
+                return max(10, val)
         except Exception:
             pass
     return max(10, DEFAULT_INTERVAL)
@@ -117,48 +117,27 @@ def select_matching_option(locator, target_text: str) -> bool:
     return False
 
 
-def run_single_check(deadline_dt: datetime):
-    found_dates = []
+def check_page(page, deadline_dt: datetime):
+    page.goto(URL, wait_until="domcontentloaded", timeout=20000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+    page.wait_for_timeout(800)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        )
-        page = context.new_page()
-        page.set_default_timeout(12000)
+    selects = page.locator("select")
+    for i in range(selects.count()):
+        sel = selects.nth(i)
+        options_text = sel.inner_text()
+        if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
+            if select_matching_option(sel, TARGET_CITY):
+                page.wait_for_timeout(400)
+        if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
+            if select_matching_option(sel, TARGET_LOCATION):
+                page.wait_for_timeout(400)
 
-        try:
-            page.goto(URL, wait_until="domcontentloaded", timeout=20000)
-            page.wait_for_load_state("networkidle", timeout=10000)
-            page.wait_for_timeout(800)
-
-            selects = page.locator("select")
-            for i in range(selects.count()):
-                sel = selects.nth(i)
-                options_text = sel.inner_text()
-                if TARGET_CITY and TARGET_CITY.lower() in options_text.lower():
-                    if select_matching_option(sel, TARGET_CITY):
-                        page.wait_for_timeout(1000)
-                if TARGET_LOCATION and TARGET_LOCATION.lower() in options_text.lower():
-                    if select_matching_option(sel, TARGET_LOCATION):
-                        page.wait_for_timeout(1000)
-
-            body_text = page.inner_text("body")
-            found_dates = extract_dates_before_deadline(body_text, deadline_dt)
-
-        except Exception as e:
-            err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
-            print(err_msg)
-            if IS_MANUAL:
-                send_telegram_message(err_msg)
-            browser.close()
-            return
-
-        browser.close()
+    body_text = page.inner_text("body")
+    found_dates = extract_dates_before_deadline(body_text, deadline_dt)
 
     if found_dates:
         formatted_dates = "\n".join([f"• **{d}**" for d in found_dates])
@@ -168,8 +147,8 @@ def run_single_check(deadline_dt: datetime):
             f"📅 **Available before {deadline_dt.strftime('%d.%m.%Y')}:**\n"
             f"{formatted_dates}\n\n"
             f"[👉 Open Ausländeramt Monitor]({URL}\n\n)"
-            f"[👉 Open Aachen Ausländeramt Page]({OFFICIAL_URL})"
-            OFFICIAL_URL
+            f"[👉 Open Aachen Ausländeramt Page]({OFFCICIAL_URL})"
+            
         )
         send_telegram_message(msg)
         print(f"Alert sent! Dates found: {found_dates}")
@@ -194,23 +173,44 @@ def main():
             send_telegram_message(err)
         return
 
-    if RUN_ONCE or IS_MANUAL:
-        run_single_check(deadline_dt)
-        return
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        )
+        page = context.new_page()
+        page.set_default_timeout(12000)
 
-    start_time = time.monotonic()
-    while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
-        cycle_start = time.monotonic()
-        run_single_check(deadline_dt)
+        try:
+            if RUN_ONCE or IS_MANUAL:
+                check_page(page, deadline_dt)
+            else:
+                start_time = time.monotonic()
+                while (time.monotonic() - start_time) < BATCH_DURATION_SECONDS:
+                    cycle_start = time.monotonic()
+                    try:
+                        check_page(page, deadline_dt)
+                    except Exception as cycle_err:
+                        print(f"⚠️ Cycle error (continuing loop): {cycle_err}")
 
-        interval = get_live_interval_seconds()
-        elapsed = time.monotonic() - cycle_start
-        sleep_for = max(1.0, interval - elapsed)
-        remaining_batch = BATCH_DURATION_SECONDS - (time.monotonic() - start_time)
-        if remaining_batch <= 1.0:
-            break
-        print(f"Sleeping {sleep_for:.1f}s (interval={interval}s)...")
-        time.sleep(min(sleep_for, remaining_batch))
+                    interval = get_live_interval_seconds()
+                    elapsed = time.monotonic() - cycle_start
+                    sleep_for = max(1.0, interval - elapsed)
+                    remaining = BATCH_DURATION_SECONDS - (time.monotonic() - start_time)
+                    if remaining <= 1.0:
+                        break
+                    print(f"Sleeping {sleep_for:.1f}s (interval={interval}s)...")
+                    time.sleep(min(sleep_for, remaining))
+        except Exception as e:
+            err_msg = f"⚠️ Error checking Ausländeramt Monitor: `{e}`"
+            print(err_msg)
+            if IS_MANUAL:
+                send_telegram_message(err_msg)
+        finally:
+            browser.close()
 
 
 if __name__ == "__main__":
